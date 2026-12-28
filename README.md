@@ -33,3 +33,5 @@ Open `SEVEN.xcodeproj`, select scheme `SEVEN`, and build for an iOS 17+ device o
 simulator. The source files were syntax-parsed during this update, but a full
 Xcode build and on-device UI/network testing still need to be performed in an
 Apple development environment.
+
+Build retrigger: previous run failed before runner acquisition (GitHub infrastructure), code was not compiled.
