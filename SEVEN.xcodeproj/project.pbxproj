@@ -98,6 +98,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 78F9F84CE5380CF8657688F4 /* Build configuration list for PBXNativeTarget "SEVEN" */;
 			buildPhases = (
+				AA11BB22CC33DD44EE55FF01 /* Decode Icon */,
 				0F78FE532035D122ED352DBA /* Sources */,
 				DAF6AA633395B1B76148E35B /* Frameworks */,
 				943E4BBD9B51C81965501BA3 /* Resources */,
@@ -143,6 +144,24 @@
 			);
 		};
 /* End PBXProject section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		AA11BB22CC33DD44EE55FF01 /* Decode Icon */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Decode Icon";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "base64 -d \"$SRCROOT/SEVEN/icon.b64\" > \"$SRCROOT/SEVEN/Assets.xcassets/AppIcon.appiconset/icon-1024.png\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXResourcesBuildPhase section */
 		943E4BBD9B51C81965501BA3 /* Resources */ = {
