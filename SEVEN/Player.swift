@@ -2,6 +2,7 @@ import SwiftUI
 import AVFoundation
 import AVKit
 import UIKit
+import Combine
 
 @MainActor
 final class PlayerModel: ObservableObject {
@@ -18,7 +19,7 @@ final class PlayerModel: ObservableObject {
     private(set) var stream: StreamInfo?
     private var item: VideoItem?
     private(set) var loadedID: String?
-    private var statusObserver: NSKeyValueObservation?
+    private var statusObserver: AnyCancellable?
     private var triedURLs = Set<URL>()
     private var reextracted = false
     private var loadTimeout: Task<Void, Never>?
@@ -92,10 +93,11 @@ final class PlayerModel: ObservableObject {
         }
         triedURLs.insert(url)
         let item = AVPlayerItem(asset: asset)
-        statusObserver = item.observe(\.status, options: [.new]) { [weak self] it, _ in
-            guard it.status == .failed else { return }
-            Task { @MainActor in self?.handleFailure() }
-        }
+        statusObserver = item.publisher(for: \.status)
+            .filter { $0 == .failed }
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.handleFailure() }
+            }
         loadTimeout?.cancel()
         loadTimeout = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 25_000_000_000)

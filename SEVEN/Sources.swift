@@ -180,7 +180,7 @@ enum Sources {
     static func kvsCards(url: String, src: SourceID, videoPath: String) async throws -> [VideoItem] {
         let html: String
         do { html = try await Net.html(url) }
-        catch AppError.message("HTTP 404") { return [] }
+        catch let e as AppError where e.errorDescription == "HTTP 404" { return [] }
         var items: [VideoItem] = []
         var seen = Set<String>()
         let normalized = html.replacingOccurrences(of: "class=\"item grid-item", with: "class=\"item thumb")
@@ -219,7 +219,7 @@ enum Sources {
     static func wpCards(url: String, src: SourceID) async throws -> [VideoItem] {
         let html: String
         do { html = try await Net.html(url) }
-        catch AppError.message("HTTP 404") { return [] }
+        catch let e as AppError where e.errorDescription == "HTTP 404" { return [] }
         var items: [VideoItem] = []
         var seen = Set<String>()
         let blocks = html.components(separatedBy: "<article")
