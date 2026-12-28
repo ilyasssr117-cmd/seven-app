@@ -165,6 +165,7 @@ struct VideoCard: View {
                 GeometryReader { proxy in
                     ThumbView(url: item.thumb, referer: item.source.homeReferer)
                         .frame(width: proxy.size.width, height: proxy.size.height)
+                }
                 .aspectRatio(16 / 9, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 18))
 
