@@ -6,47 +6,90 @@ struct WatchView: View {
     let item: VideoItem
     @Binding var path: [Route]
     @StateObject private var model = PlayerModel()
-    @ObservedObject var store = Store.shared
+    @ObservedObject private var store = Store.shared
+    @ObservedObject private var network = NetworkMonitor.shared
     @Environment(\.colorScheme) private var scheme
     @AppStorage("skipSeconds") private var skipSeconds = 10
+    @AppStorage("autoplayNext") private var autoplayNext = false
+    @AppStorage("downloadWifiOnly") private var downloadWifiOnly = true
+    @AppStorage("downloadQuality") private var downloadQuality = "720p"
     @State private var showControls = true
     @State private var downloadState = "Download"
+    @State private var isDownloading = false
+    @State private var showFullscreen = false
     @State private var related: [VideoItem] = []
+
+    private var downloadFilename: String {
+        let suffix = item.id.unicodeScalars.reduce(5381) { (($0 << 5) &+ $0) &+ Int($1.value) }
+        return "\(RX.slugify(String(item.title.prefix(48))))-\(String(suffix, radix: 16)).mp4"
+    }
+
+    private var hasDownloadedFile: Bool {
+        store.downloads.contains(downloadFilename)
+            && FileManager.default.fileExists(atPath: store.downloadURL(downloadFilename).path)
+    }
+
+    private var downloadButtonTitle: String {
+        if isDownloading { return "Downloading…" }
+        if hasDownloadedFile { return "Downloaded" }
+        return downloadState
+    }
 
     var body: some View {
         PageShell {
             BackButton(path: $path)
             PageTitle(title: "Watch")
             playerBox
+
             Text(item.title)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.headline)
                 .foregroundStyle(T.text(scheme == .dark))
-            HStack(spacing: 8) {
-                if let d = item.duration { Text(d) }
-                if let v = item.views { Label(v, systemImage: "eye") }
-                if let r = item.rating { Text(r) }
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 10) {
+                if let duration = item.duration { Text(duration) }
+                if let views = item.views { Label(views, systemImage: "eye") }
+                if let rating = item.rating { Text(rating) }
             }
-            .font(.system(size: 13)).foregroundStyle(T.gray)
-            HStack(spacing: 8) {
-                Chip(title: downloadState, selected: true) { download() }
-                Chip(title: store.isSaved(item) ? "Saved" : "Save",
-                     selected: store.isSaved(item)) { store.toggleSaved(item) }
-                Chip(title: store.isLater(item) ? "In Later" : "Later",
-                     selected: store.isLater(item)) { store.toggleLater(item) }
-                if !model.qualities.isEmpty {
-                    Menu {
-                        ForEach(model.qualities, id: \.label) { q in
-                            Button(q.label) { model.setQuality(q) }
+            .font(.subheadline).foregroundStyle(T.gray)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Chip(title: downloadButtonTitle, selected: isDownloading || hasDownloadedFile,
+                         disabled: isDownloading || model.loading || hasDownloadedFile) {
+                        download()
+                    }
+                    Chip(title: store.isSaved(item) ? "Saved" : "Save",
+                         selected: store.isSaved(item)) {
+                        store.toggleSaved(item)
+                    }
+                    Chip(title: store.isLater(item) ? "In Later" : "Later",
+                         selected: store.isLater(item)) {
+                        store.toggleLater(item)
+                    }
+                    if !model.qualities.isEmpty {
+                        Menu {
+                            ForEach(model.qualities.indices, id: \.self) { index in
+                                let quality = model.qualities[index]
+                                Button(quality.label) { model.setQuality(quality) }
+                            }
+                        } label: {
+                            Label("Quality", systemImage: "slider.horizontal.3")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(T.text(scheme == .dark))
+                                .padding(.horizontal, 16).frame(minHeight: 44)
+                                .background(T.card(scheme == .dark).opacity(0.9), in: Capsule())
                         }
-                    } label: {
-                        Text("Quality")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(T.text(scheme == .dark))
-                            .padding(.horizontal, 16).frame(minHeight: 44)
-                            .background(T.card(scheme == .dark).opacity(0.85), in: Capsule())
+                        .accessibilityLabel("Choose video quality")
                     }
                 }
             }
+
+            if downloadWifiOnly && !network.isOnWiFi {
+                Text("Downloads are restricted to Wi-Fi in Settings.")
+                    .font(.caption).foregroundStyle(T.gray)
+            }
+
             if let name = item.modelName, let slug = item.modelSlug {
                 Button {
                     path.append(.model(ModelRef(source: item.source, name: name, slug: slug,
@@ -57,13 +100,14 @@ struct WatchView: View {
                         Spacer()
                         Text("View profile").foregroundStyle(T.orange)
                     }
-                    .font(.system(size: 14))
-                    .padding(.horizontal, 14).frame(minHeight: 44)
-                    .background(T.card(scheme == .dark).opacity(0.85),
-                                in: RoundedRectangle(cornerRadius: 20))
+                    .font(.subheadline)
+                    .padding(.horizontal, 14).frame(minHeight: 48)
+                    .background(T.card(scheme == .dark).opacity(0.9),
+                                in: RoundedRectangle(cornerRadius: 18))
                 }
                 .buttonStyle(PressStyle())
             }
+
             if !item.tags.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -73,8 +117,9 @@ struct WatchView: View {
                     }
                 }
             }
+
             if !related.isEmpty {
-                Text("Related videos").font(.system(size: 16, weight: .semibold))
+                Text("Related videos").font(.headline)
                     .foregroundStyle(T.text(scheme == .dark))
                 VideoGrid(items: related, path: $path)
             }
@@ -82,21 +127,55 @@ struct WatchView: View {
         .task {
             store.addHistory(item)
             await model.load(item: item)
-            if let name = item.modelName {
-                let found = (try? await Sources.search(item.source, query: name, page: 1)) ?? []
-                related = Array(found.filter { $0.id != item.id }.prefix(10))
-            }
+            let relatedQuery = item.modelName ?? item.title
+            let found = (try? await Sources.search(item.source, query: relatedQuery, page: 1)) ?? []
+            related = Array(found.filter { $0.id != item.id }.prefix(10))
         }
-        .onDisappear { model.stop() }
+        .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { notification in
+            guard let endedItem = notification.object as? AVPlayerItem,
+                  endedItem === model.player?.currentItem,
+                  autoplayNext,
+                  let next = related.first else { return }
+            path.append(.watch(next))
+        }
+        .fullScreenCover(isPresented: $showFullscreen) {
+            FullscreenPlayer(player: model.player)
+        }
+        .onDisappear {
+            if !showFullscreen { model.stop() }
+        }
     }
 
     private var playerBox: some View {
         ZStack {
             Color.black
-            PlayerLayerView(player: model.player)
+            GeometryReader { proxy in
+                PlayerLayerView(player: model.player)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        SpatialTapGesture(count: 2)
+                            .exclusively(before: TapGesture(count: 1))
+                            .onEnded { gesture in
+                                switch gesture {
+                                case .first(let tap):
+                                    let delta = tap.location.x < proxy.size.width / 2
+                                        ? -Double(skipSeconds) : Double(skipSeconds)
+                                    model.skip(delta)
+                                case .second:
+                                    withAnimation(.easeOut(duration: 0.18)) {
+                                        showControls.toggle()
+                                    }
+                                }
+                            }
+                    )
+            }
+
             if model.loading {
                 ProgressView().tint(T.orange)
+                    .padding(12)
+                    .background(.black.opacity(0.35), in: Circle())
             }
+
             if let error = model.error {
                 VStack(spacing: 10) {
                     Text(error).foregroundStyle(.white).multilineTextAlignment(.center)
@@ -105,96 +184,157 @@ struct WatchView: View {
                     }
                 }
                 .padding()
-            }
-            // Double-tap zones
-            HStack(spacing: 0) {
-                Color.clear.contentShape(Rectangle())
-                    .onTapGesture(count: 2) { model.skip(-Double(skipSeconds)) }
-                Color.clear.contentShape(Rectangle())
-                    .onTapGesture(count: 2) { model.skip(Double(skipSeconds)) }
-            }
-            if showControls && model.error == nil {
+            } else if showControls {
                 VStack {
                     Spacer()
-                    HStack(spacing: 22) {
-                        Button { model.skip(-Double(skipSeconds)) } label: {
-                            Image(systemName: "gobackward.\(skipSeconds)")
-                                .font(.system(size: 24)).foregroundStyle(.white)
+                    HStack(spacing: 18) {
+                        playerControl("gobackward.\(skipSeconds)", label: "Back \(skipSeconds) seconds") {
+                            model.skip(-Double(skipSeconds))
                         }
-                        Button { model.toggle() } label: {
-                            Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.system(size: 34)).foregroundStyle(.white)
+                        playerControl(model.isPlaying ? "pause.fill" : "play.fill",
+                                      label: model.isPlaying ? "Pause video" : "Play video",
+                                      size: 28) {
+                            model.toggle()
                         }
-                        Button { model.skip(Double(skipSeconds)) } label: {
-                            Image(systemName: "goforward.\(skipSeconds)")
-                                .font(.system(size: 24)).foregroundStyle(.white)
+                        playerControl("goforward.\(skipSeconds)", label: "Forward \(skipSeconds) seconds") {
+                            model.skip(Double(skipSeconds))
                         }
-                        Spacer()
-                        Button { fullscreen() } label: {
-                            Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                .font(.system(size: 20)).foregroundStyle(.white)
+                        Spacer(minLength: 0)
+                        playerControl("arrow.up.left.and.arrow.down.right", label: "Enter full screen") {
+                            showFullscreen = true
                         }
                     }
-                    .padding(.horizontal, 18)
+                    .padding(.horizontal, 14)
+
                     HStack(spacing: 10) {
                         Text(fmtTime(model.current))
-                            .font(.system(size: 12)).foregroundStyle(.white)
+                            .font(.caption.monospacedDigit()).foregroundStyle(.white)
                         Slider(value: Binding(
                             get: { model.current },
                             set: { model.seek(to: $0) }),
-                               in: 0...max(model.duration, 1))
+                            in: 0...max(model.duration, 1))
                             .tint(T.orange)
+                            .accessibilityLabel("Playback position")
                         Text(fmtTime(model.duration))
-                            .font(.system(size: 12)).foregroundStyle(.white)
+                            .font(.caption.monospacedDigit()).foregroundStyle(.white)
                     }
                     .padding(.horizontal, 14)
                     .padding(.bottom, 8)
                 }
-                .background(LinearGradient(colors: [.clear, .black.opacity(0.55)],
+                .background(LinearGradient(colors: [.clear, .black.opacity(0.62)],
                                            startPoint: .center, endPoint: .bottom))
+                .transition(.opacity)
             }
         }
-        .frame(height: 210)
+        .aspectRatio(16 / 9, contentMode: .fit)
+        .frame(maxWidth: 960)
+        .frame(maxWidth: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: 20))
-        .onTapGesture { withAnimation { showControls.toggle() } }
+        .accessibilityElement(children: .contain)
     }
 
-    private func fullscreen() {
-        guard let player = model.player,
-              let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-              let root = scene.windows.first?.rootViewController else { return }
-        let vc = AVPlayerViewController()
-        vc.player = player
-        root.present(vc, animated: true) { player.play() }
+    private func playerControl(_ symbol: String, label: String, size: CGFloat = 22,
+                               action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 48, height: 48)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityLabel(label)
     }
 
     private func download() {
-        guard let info = model.stream, !info.isHLS else {
-            downloadState = "Not downloadable"
+        guard !isDownloading, !hasDownloadedFile else { return }
+        guard network.isConnected else {
+            downloadState = "No connection"
             return
         }
+        if downloadWifiOnly && !network.isOnWiFi {
+            downloadState = "Wi-Fi required"
+            return
+        }
+        guard let info = model.stream else {
+            downloadState = model.loading ? "Preparing…" : "Unavailable"
+            return
+        }
+        let mp4Qualities = info.qualities.filter { $0.url.pathExtension.lowercased() == "mp4" }
+        if info.isHLS && mp4Qualities.isEmpty {
+            downloadState = "HLS unavailable"
+            return
+        }
+
+        let requestedRank = Extractors.qualityRank(downloadQuality)
+        let availableQualities = mp4Qualities.isEmpty ? info.qualities : mp4Qualities
+        let chosenURL = availableQualities.sorted {
+            let lhs = abs(Extractors.qualityRank($0.label) - requestedRank)
+            let rhs = abs(Extractors.qualityRank($1.label) - requestedRank)
+            return lhs == rhs
+                ? Extractors.qualityRank($0.label) > Extractors.qualityRank($1.label)
+                : lhs < rhs
+        }.first?.url ?? info.url
+
+        isDownloading = true
         downloadState = "Downloading…"
-        let url = info.url
-        let title = item.title
+        let referer = info.referer
+        let filename = downloadFilename
+
         Task {
             do {
-                var req = URLRequest(url: url)
-                req.setValue(Net.ua, forHTTPHeaderField: "User-Agent")
-                if let r = info.referer { req.setValue(r, forHTTPHeaderField: "Referer") }
-                let (tmp, _) = try await Net.session.download(for: req)
-                let docs = FileManager.default.urls(for: .documentDirectory,
-                                                    in: .userDomainMask)[0]
-                let name = RX.slugify(String(title.prefix(60))) + ".mp4"
-                let dest = docs.appendingPathComponent(name)
-                try? FileManager.default.removeItem(at: dest)
-                try FileManager.default.moveItem(at: tmp, to: dest)
+                var request = URLRequest(url: chosenURL)
+                request.setValue(Net.ua, forHTTPHeaderField: "User-Agent")
+                if let referer { request.setValue(referer, forHTTPHeaderField: "Referer") }
+                let (temporaryURL, response) = try await Net.session.download(for: request)
+                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    throw AppError.message("Download failed (HTTP \(http.statusCode))")
+                }
+                let values = try temporaryURL.resourceValues(forKeys: [.fileSizeKey])
+                guard (values.fileSize ?? 0) > 0 else { throw AppError.message("Empty video file") }
+
+                let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                let destination = documents.appendingPathComponent(filename)
+                try? FileManager.default.removeItem(at: destination)
+                try FileManager.default.moveItem(at: temporaryURL, to: destination)
+
                 await MainActor.run {
-                    store.addDownload(name)
-                    downloadState = "✓ Downloaded"
+                    store.addDownload(filename)
+                    downloadState = "Downloaded"
+                    isDownloading = false
                 }
             } catch {
-                await MainActor.run { downloadState = "Download failed" }
+                await MainActor.run {
+                    downloadState = "Download failed"
+                    isDownloading = false
+                }
             }
         }
+    }
+}
+
+private struct FullscreenPlayer: View {
+    let player: AVPlayer?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
+            if let player {
+                VideoPlayer(player: player).ignoresSafeArea()
+            }
+            Button { dismiss() } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 30))
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(.white)
+                    .frame(width: 52, height: 52)
+                    .contentShape(Rectangle())
+            }
+            .padding(.top, 12).padding(.trailing, 12)
+            .accessibilityLabel("Close full screen player")
+        }
+        .preferredColorScheme(.dark)
+        .onAppear { player?.play() }
     }
 }

@@ -27,7 +27,7 @@ final class FeetSession {
 
     var playlist: String {
         var lines = ["#EXTM3U", "#EXT-X-VERSION:3",
-                     "#EXT-X-TARGETDURATION:12", "#EXT-X-MEDIA-SEQUENCE:0",
+                     "#EXT-X-TARGETDURATION:\(Int((durations.max() ?? 10).rounded(.up)) + 1)", "#EXT-X-MEDIA-SEQUENCE:0",
                      "#EXT-X-PLAYLIST-TYPE:VOD"]
         for i in 0..<segmentCount {
             let d = i < durations.count ? durations[i] : 10.0
@@ -39,6 +39,14 @@ final class FeetSession {
     }
 
     func segment(_ index: Int) async throws -> Data {
+        do { return try await segmentOnce(index) }
+        catch {
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            return try await segmentOnce(index)
+        }
+    }
+
+    private func segmentOnce(_ index: Int) async throws -> Data {
         lock.lock()
         if let cached = cache[index] { lock.unlock(); return cached }
         lock.unlock()
@@ -58,7 +66,14 @@ final class FeetSession {
         guard let plain = Self.aesDecrypt(encrypted, key: key, index: index) else {
             throw AppError.message("Decrypt failed")
         }
-        lock.lock(); cache[index] = plain; lock.unlock()
+        lock.lock()
+        cache[index] = plain
+        if cache.count > 24 {
+            for k in cache.keys.sorted(by: { abs($0 - index) > abs($1 - index) }).prefix(cache.count - 24) {
+                cache.removeValue(forKey: k)
+            }
+        }
+        lock.unlock()
         return plain
     }
 
@@ -89,7 +104,7 @@ final class FeetSession {
 }
 
 enum FeetEngine {
-    static func session(for item: VideoItem) async throws -> StreamInfo {
+    static func session(for item: VideoItem, preferredQuality: String? = nil) async throws -> StreamInfo {
         let page = try await Net.html(item.pageURL, referer: "https://feettube.net/")
         guard let m = RX.first("(https?://([^/]+\\.xtremestream\\.xyz)/player/index\\.php\\?data=([0-9a-f]{32}))",
                                in: page), m.count > 3 else {
@@ -97,7 +112,8 @@ enum FeetEngine {
         }
         let playerURL = m[1], host = m[2], vid = m[3]
         let player = try await Net.html(playerURL, referer: item.pageURL)
-        guard let vt = RX.first("XSFTK\\.boot\\(\"[^\"]+\",\\s*\"([^\"]+)\"\\)", in: player)?[1]
+        guard let vt = (RX.first("XSFTK\\.boot\\(\"[^\"]+\",\\s*\"([^\"]+)\"", in: player)?[1]
+                        ?? RX.first("VT\\s*=\\s*\"([^\"]+)\"", in: player)?[1])
         else { throw AppError.message("Session not found") }
         let base = "https://\(host)/player/proto_api.php?data=\(vid)&vt=\(vt)"
         guard let keyURL = URL(string: base + "&op=key"),
@@ -115,10 +131,14 @@ enum FeetEngine {
         }
         guard let obj = try JSONSerialization.jsonObject(with: manifestData) as? [String: Any]
         else { throw AppError.message("Manifest failed") }
-        let preferred = UserDefaults.standard.string(forKey: "qualityWifi") ?? "Auto"
-        let order = preferred == "480p" ? ["480", "720", "1080"]
-                  : preferred == "1080p" ? ["1080", "720", "480"]
-                  : ["720", "1080", "480"]
+        let preferred = preferredQuality ?? UserDefaults.standard.string(forKey: "qualityWifi") ?? "Auto"
+        let order: [String]
+        switch preferred {
+        case "480p": order = ["480", "720", "1080"]
+        case "720p": order = ["720", "480", "1080"]
+        case "1080p": order = ["1080", "720", "480"]
+        default: order = ["720", "1080", "480"]
+        }
         for q in order {
             if let entry = obj[q] as? [String: Any],
                let n = (entry["n"] as? NSNumber)?.intValue, n > 0 {

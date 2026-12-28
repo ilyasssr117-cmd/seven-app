@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import Network
 
 @MainActor
 final class Store: ObservableObject {
@@ -8,12 +9,17 @@ final class Store: ObservableObject {
     @Published var later: [VideoItem] = []
     @Published var history: [VideoItem] = []
     @Published var downloads: [String] = []
+    @Published private(set) var followedModels: [ModelRef] = []
 
     private init() {
         saved = Self.load("lib.saved")
         later = Self.load("lib.later")
         history = Self.load("lib.history")
         downloads = UserDefaults.standard.stringArray(forKey: "lib.downloads") ?? []
+        if let data = UserDefaults.standard.data(forKey: "lib.followedModels"),
+           let models = try? JSONDecoder().decode([ModelRef].self, from: data) {
+            followedModels = models
+        }
     }
 
     private static func load(_ key: String) -> [VideoItem] {
@@ -28,6 +34,7 @@ final class Store: ObservableObject {
         UserDefaults.standard.set(try? enc.encode(later), forKey: "lib.later")
         UserDefaults.standard.set(try? enc.encode(history), forKey: "lib.history")
         UserDefaults.standard.set(downloads, forKey: "lib.downloads")
+        UserDefaults.standard.set(try? enc.encode(followedModels), forKey: "lib.followedModels")
     }
 
     func isSaved(_ item: VideoItem) -> Bool { saved.contains { $0.id == item.id } }
@@ -54,6 +61,28 @@ final class Store: ObservableObject {
         if !downloads.contains(name) { downloads.insert(name, at: 0) }
         persist()
     }
+    func removeDownload(_ name: String) {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.removeItem(at: docs.appendingPathComponent(name))
+        downloads.removeAll { $0 == name }
+        persist()
+    }
+
+    func downloadURL(_ name: String) -> URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(name)
+    }
+
+    func isFollowing(_ model: ModelRef) -> Bool {
+        followedModels.contains { $0.id == model.id }
+    }
+
+    func toggleFollowing(_ model: ModelRef) {
+        if isFollowing(model) { followedModels.removeAll { $0.id == model.id } }
+        else { followedModels.insert(model, at: 0) }
+        persist()
+    }
+
     func deleteDownloads() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         for name in downloads {
@@ -61,5 +90,33 @@ final class Store: ObservableObject {
         }
         downloads = []
         persist()
+    }
+}
+
+
+/// Shared reachability state used to apply Wi-Fi/mobile playback and download preferences.
+@MainActor
+final class NetworkMonitor: ObservableObject {
+    static let shared = NetworkMonitor()
+
+    @Published private(set) var isConnected = false
+    @Published private(set) var isOnWiFi = false
+    @Published private(set) var isOnCellular = false
+
+    private let monitor = NWPathMonitor()
+    private let queue = DispatchQueue(label: "SEVEN.NetworkMonitor")
+
+    private init() {
+        monitor.pathUpdateHandler = { [weak self] path in
+            let connected = path.status == .satisfied
+            let wifi = connected && path.usesInterfaceType(.wifi)
+            let cellular = connected && path.usesInterfaceType(.cellular)
+            DispatchQueue.main.async {
+                self?.isConnected = connected
+                self?.isOnWiFi = wifi
+                self?.isOnCellular = cellular
+            }
+        }
+        monitor.start(queue: queue)
     }
 }

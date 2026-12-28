@@ -13,7 +13,8 @@ struct SettingsView: View {
     @AppStorage("hideInSwitcher") private var hideInSwitcher = true
     @AppStorage("privateMode") private var privateMode = false
     @AppStorage("darkMode") private var darkMode = false
-    @ObservedObject var store = Store.shared
+    @ObservedObject private var store = Store.shared
+    @ObservedObject private var network = NetworkMonitor.shared
     @State private var confirmDownloads = false
     @State private var confirmHistory = false
 
@@ -51,7 +52,13 @@ struct SettingsView: View {
                 }
                 .padding(.horizontal, 14).frame(minHeight: 48)
             }
-            note("Lower mobile quality saves data.")
+            note("Playback quality follows the current connection where a source provides multiple versions. Lower mobile quality can reduce data use.")
+            HStack(spacing: 8) {
+                Circle().fill(network.isConnected ? Color.green : T.danger).frame(width: 8, height: 8)
+                Text(network.isOnWiFi ? "Connected via Wi-Fi" : (network.isOnCellular ? "Connected via mobile data" : (network.isConnected ? "Connected" : "No connection")))
+                    .font(.caption).foregroundStyle(T.gray)
+            }
+            .padding(.horizontal, 4)
 
             GroupHeader(title: "Downloads")
             group {
@@ -60,6 +67,7 @@ struct SettingsView: View {
                 pickerRow("Download quality", selection: $downloadQuality,
                           options: ["720p", "1080p", "480p"])
                 divider
+                note("Download quality is used when the source provides multiple MP4 versions. HLS-only streams cannot currently be saved as files.")
                 actionRow(confirmDownloads ? "Tap again to confirm" : "Delete all downloads") {
                     if confirmDownloads {
                         store.deleteDownloads(); confirmDownloads = false
@@ -74,7 +82,7 @@ struct SettingsView: View {
 
             GroupHeader(title: "Privacy")
             group {
-                toggleRow("Lock with Face ID", isOn: $faceIDLock)
+                toggleRow("Require device authentication", isOn: $faceIDLock)
                 divider
                 toggleRow("Hide screen in app switcher", isOn: $hideInSwitcher)
                 divider
@@ -91,7 +99,7 @@ struct SettingsView: View {
                     }
                 }
             }
-            note("Private mode stops new items being added to history.")
+            note("Private mode stops new items being added to watch history. Device authentication may use Face ID, Touch ID, or your device passcode.")
 
             GroupHeader(title: "Appearance")
             group {
@@ -116,7 +124,8 @@ struct SettingsView: View {
         HStack {
             Text(title).foregroundStyle(T.text(scheme == .dark))
             Spacer()
-            Toggle("", isOn: isOn).labelsHidden().tint(T.orange)
+            Toggle(title, isOn: isOn).labelsHidden().tint(T.orange)
+                .accessibilityLabel(title)
         }
         .padding(.horizontal, 14).frame(minHeight: 48)
     }
@@ -126,10 +135,12 @@ struct SettingsView: View {
         HStack {
             Text(title).foregroundStyle(T.text(scheme == .dark))
             Spacer()
-            Picker("", selection: selection) {
+            Picker(title, selection: selection) {
                 ForEach(options, id: \.self) { Text($0).tag($0) }
             }
-            .pickerStyle(.menu).tint(Color(red: 0.659, green: 0.286, blue: 0))
+            .pickerStyle(.menu)
+            .tint(Color(red: 0.659, green: 0.286, blue: 0))
+            .accessibilityLabel(title)
         }
         .padding(.horizontal, 14).frame(minHeight: 48)
     }
@@ -144,10 +155,11 @@ struct SettingsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PressStyle())
+        .accessibilityLabel(title)
     }
 
     private func note(_ text: String) -> some View {
-        Text(text).font(.system(size: 13)).foregroundStyle(T.gray)
+        Text(text).font(.caption).foregroundStyle(T.gray)
             .padding(.horizontal, 4)
     }
 }
@@ -156,59 +168,93 @@ struct SourceToggle: View {
     let src: SourceID
     @Environment(\.colorScheme) private var scheme
     @State private var on: Bool
+
     init(src: SourceID) {
         self.src = src
         _on = State(initialValue: src.isEnabled)
     }
+
     var body: some View {
         HStack {
             Text(src.label).foregroundStyle(T.text(scheme == .dark))
             Spacer()
-            Toggle("", isOn: $on).labelsHidden().tint(T.orange)
-                .onChange(of: on) { _, v in
-                    UserDefaults.standard.set(v, forKey: src.enabledKey)
+            Toggle("Enable \(src.label)", isOn: $on).labelsHidden().tint(T.orange)
+                .accessibilityLabel("Enable \(src.label)")
+                .onChange(of: on) { _, value in
+                    UserDefaults.standard.set(value, forKey: src.enabledKey)
                 }
         }
         .padding(.horizontal, 14).frame(minHeight: 48)
     }
 }
 
-// Face ID gate (prototype Privacy > Lock with Face ID, default on).
+// App lock accepts the system's available device authentication method.
 struct LockGate: View {
     @AppStorage("faceIDLock") private var faceIDLock = true
     @State private var unlocked = false
     @State private var failed = false
+    @State private var authenticating = false
+    @AppStorage("darkMode") private var darkMode = false
+    @Environment(\.scenePhase) private var scenePhase
+
     var body: some View {
         Group {
             if !faceIDLock || unlocked {
                 RootView()
             } else {
                 ZStack {
-                    Color(red: 0.949, green: 0.949, blue: 0.969).ignoresSafeArea()
+                    T.bg(darkMode).ignoresSafeArea()
                     VStack(spacing: 16) {
-                        Image(systemName: "faceid")
+                        Image(systemName: "lock.shield")
                             .font(.system(size: 56)).foregroundStyle(T.orange)
-                        Text(failed ? "Authentication failed" : "Locked")
-                            .foregroundStyle(T.ink)
+                        Text(failed ? "Authentication failed" : "App locked")
+                            .foregroundStyle(T.text(darkMode))
+                            .font(.headline)
                         Chip(title: "Unlock", selected: true) { authenticate() }
                     }
                 }
-                .task { authenticate() }
+                .task { if scenePhase == .active { authenticate() } }
+            }
+        }
+        .preferredColorScheme(darkMode ? .dark : .light)
+        .onChange(of: faceIDLock) { _, enabled in
+            if enabled {
+                unlocked = false
+                authenticate()
+            } else {
+                unlocked = true
+                failed = false
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                if faceIDLock { unlocked = false }
+            } else if faceIDLock && !unlocked {
+                authenticate()
             }
         }
     }
+
     private func authenticate() {
-        let ctx = LAContext()
-        var err: NSError?
-        guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) else {
+        guard !authenticating else { return }
+        authenticating = true
+        let context = LAContext()
+        context.localizedCancelTitle = "Cancel"
+        var error: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+            // Without a configured device passcode, do not permanently lock the app out.
             unlocked = true
+            failed = false
+            authenticating = false
             return
         }
-        ctx.evaluatePolicy(.deviceOwnerAuthentication,
-                           localizedReason: "Unlock the app") { ok, _ in
+        context.evaluatePolicy(.deviceOwnerAuthentication,
+                               localizedReason: "Unlock SEVEN") { success, _ in
             DispatchQueue.main.async {
-                unlocked = ok
-                failed = !ok
+                let canUnlock = success && scenePhase == .active
+                unlocked = canUnlock
+                failed = !success
+                authenticating = false
             }
         }
     }

@@ -16,10 +16,20 @@ final class PlayerModel: ObservableObject {
     private var feetLoader: FeetResourceLoader?
     private var seekTarget: Double?
     private(set) var stream: StreamInfo?
+    private var item: VideoItem?
+    private var statusObserver: NSKeyValueObservation?
+    private var triedURLs = Set<URL>()
+    private var reextracted = false
+    private var loadTimeout: Task<Void, Never>?
 
     func load(item: VideoItem) async {
+        self.item = item
+        triedURLs = []
+        reextracted = false
         loading = true
         error = nil
+        current = 0
+        duration = 0
         do {
             let info = try await Extractors.stream(for: item)
             stream = info
@@ -31,7 +41,40 @@ final class PlayerModel: ObservableObject {
         }
     }
 
+    // Playback failed: next quality, then one fresh re-extraction, then error.
+    private func handleFailure() {
+        guard loading || (player?.currentItem?.status == .failed) else { return }
+        if let info = stream,
+           let next = info.qualities.first(where: { !triedURLs.contains($0.url) }) {
+            start(url: next.url, info: info, at: current)
+            return
+        }
+        if !reextracted, let item {
+            reextracted = true
+            Task {
+                do {
+                    let info = try await Extractors.stream(for: item)
+                    stream = info
+                    qualities = info.qualities
+                    if triedURLs.contains(info.url),
+                       let next = info.qualities.first(where: { !triedURLs.contains($0.url) }) {
+                        start(url: next.url, info: info, at: current)
+                    } else {
+                        start(url: info.url, info: info, at: current)
+                    }
+                } catch {
+                    self.error = "This video could not be played, try another"
+                    loading = false
+                }
+            }
+            return
+        }
+        error = "This video could not be played, try another"
+        loading = false
+    }
+
     func start(url: URL, info: StreamInfo, at seconds: Double) {
+        loading = true
         let asset: AVURLAsset
         if let feet = info.feet {
             asset = AVURLAsset(url: url)
@@ -39,17 +82,30 @@ final class PlayerModel: ObservableObject {
             feetLoader = loader
             asset.resourceLoader.setDelegate(loader, queue: .main)
         } else {
-            var options: [String: Any] = [:]
-            if let referer = info.referer {
-                options["AVURLAssetHTTPHeaderFieldsKey"] = [
-                    "Referer": referer, "User-Agent": Net.ua]
-            }
+            var headers = info.headers
+            if let referer = info.referer { headers["Referer"] = referer }
+            headers["User-Agent"] = Net.ua
+            let options: [String: Any] = ["AVURLAssetHTTPHeaderFieldsKey": headers]
             asset = AVURLAsset(url: url, options: options)
         }
+        triedURLs.insert(url)
         let item = AVPlayerItem(asset: asset)
+        statusObserver = item.observe(\.status, options: [.new]) { [weak self] it, _ in
+            guard it.status == .failed else { return }
+            Task { @MainActor in self?.handleFailure() }
+        }
+        loadTimeout?.cancel()
+        loadTimeout = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 25_000_000_000)
+            guard let self, self.loading else { return }
+            self.handleFailure()
+        }
         let p = AVPlayer(playerItem: item)
+        if let observer, let oldPlayer = player {
+            oldPlayer.removeTimeObserver(observer)
+        }
+        observer = nil
         player = p
-        if let observer { p.removeTimeObserver(observer) }
         observer = p.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main
         ) { [weak self] time in
@@ -59,7 +115,11 @@ final class PlayerModel: ObservableObject {
                 self.duration = d
             }
             self.isPlaying = p.rate > 0
-            if p.currentItem?.status == .readyToPlay { self.loading = false }
+            if p.currentItem?.status == .readyToPlay {
+                self.loading = false
+                self.loadTimeout?.cancel()
+            }
+            if p.currentItem?.status == .failed { self.handleFailure() }
         }
         if seconds > 0 {
             p.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
@@ -88,8 +148,10 @@ final class PlayerModel: ObservableObject {
     }
 
     func seek(to seconds: Double) {
-        current = seconds
-        player?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600),
+        let upperBound = duration > 0 ? duration : max(seconds, 0)
+        let target = min(max(seconds, 0), upperBound)
+        current = target
+        player?.seek(to: CMTime(seconds: target, preferredTimescale: 600),
                      toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
@@ -99,10 +161,13 @@ final class PlayerModel: ObservableObject {
     }
 
     func stop() {
+        loadTimeout?.cancel()
+        statusObserver = nil
         player?.pause()
         if let observer, let player { player.removeTimeObserver(observer) }
         observer = nil
         player = nil
+        isPlaying = false
     }
 }
 

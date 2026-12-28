@@ -6,10 +6,23 @@ import UIKit
 // floating glass dock, 20pt cards, 44pt capsule chips.
 enum T {
     static let orange = Color(red: 1.0, green: 0.478, blue: 0.0)          // #FF7A00
-    static let orangeDeep = Color(red: 0.761, green: 0.329, blue: 0.0)    // #C25400
+    static let orangeDeep = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 1.0, green: 0.478, blue: 0.0, alpha: 1)
+            : UIColor(red: 0.761, green: 0.329, blue: 0.0, alpha: 1)
+    })
     static let ink = Color(red: 0.090, green: 0.071, blue: 0.102)         // #17121A
-    static let gray = Color(red: 0.388, green: 0.388, blue: 0.420)        // #63636B
-    static let danger = Color(red: 0.753, green: 0.149, blue: 0.110)      // #C0261C
+    // Dynamic secondary text keeps contrast readable in both appearances.
+    static let gray = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.73, green: 0.70, blue: 0.75, alpha: 1)
+            : UIColor(red: 0.32, green: 0.32, blue: 0.36, alpha: 1)
+    })
+    static let danger = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 1.0, green: 0.43, blue: 0.38, alpha: 1)
+            : UIColor(red: 0.753, green: 0.149, blue: 0.110, alpha: 1)
+    })
 
     static func bg(_ dark: Bool) -> Color {
         dark ? Color(red: 0.055, green: 0.043, blue: 0.063)
@@ -32,12 +45,13 @@ enum T {
 struct Chip: View {
     let title: String
     var selected: Bool = false
-    var action: () -> Void = {}
+    var disabled: Bool = false
+    var action: () -> Void
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 14, weight: .medium))
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(selected ? T.ink : T.text(scheme == .dark))
                 .padding(.horizontal, 16)
                 .frame(minHeight: 44)
@@ -46,6 +60,9 @@ struct Chip: View {
                 .overlay(Capsule().strokeBorder(Color.white.opacity(selected ? 0 : 0.25), lineWidth: 0.5))
         }
         .buttonStyle(PressStyle())
+        .disabled(disabled)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityValue(selected ? "Selected" : "")
     }
 }
 
@@ -63,7 +80,7 @@ struct PageTitle: View {
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         Text(title)
-            .font(.system(size: 34, weight: .bold))
+            .font(.largeTitle.weight(.bold))
             .kerning(-0.5)
             .foregroundStyle(T.text(scheme == .dark))
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -74,7 +91,7 @@ struct GroupHeader: View {
     let title: String
     var body: some View {
         Text(title)
-            .font(.system(size: 13, weight: .semibold))
+            .font(.caption.weight(.semibold))
             .foregroundStyle(T.gray)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 4)

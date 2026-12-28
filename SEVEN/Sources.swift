@@ -4,6 +4,34 @@ import Foundation
 // proven by a real request in ~/workspace/seven-sites-audit.md.
 enum Sources {
 
+    static func parsePublishedDate(_ value: String?) -> Date? {
+        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty else { return nil }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = iso.date(from: value) { return date }
+        iso.formatOptions = [.withInternetDateTime]
+        if let date = iso.date(from: value) { return date }
+        if let timestamp = Double(value), timestamp > 1_000_000_000 {
+            return Date(timeIntervalSince1970: timestamp)
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        for format in ["yyyy-MM-dd'T'HH:mm:ss.SSS", "yyyy-MM-dd'T'HH:mm:ss",
+                       "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd", "MMM d, yyyy", "MMMM d, yyyy"] {
+            formatter.dateFormat = format
+            if let date = formatter.date(from: value) { return date }
+        }
+        return nil
+    }
+
+    private static func dateFromCard(_ chunk: String) -> Date? {
+        let value = RX.first("(?:datetime|data-date|data-time)=\"([^\"]+)\"", in: chunk)?[1]
+            ?? RX.first("class=\"(?:date|time|post-date)[^\"]*\"[^>]*>\\s*([^<]+)", in: chunk)?[1]
+        return parsePublishedDate(value.map(RX.clean))
+    }
+
     static func home(_ src: SourceID, page: Int) async throws -> [VideoItem] {
         switch src {
         case .mpl:
@@ -61,10 +89,24 @@ enum Sources {
         }
     }
 
+    static func modelShareURL(_ model: ModelRef) -> URL? {
+        let path: String
+        switch model.source {
+        case .mpl: path = "https://tv.mypornerleak.com/actor/\(model.slug)/"
+        case .ic: path = "https://internetchicks.com/actress/\(model.slug)/"
+        case .xf: path = "https://x-fetish.tube/models/\(model.slug)/"
+        case .xx: path = "https://x-x-x.tube/models/\(model.slug)/"
+        case .ut: path = "https://ultrathots.com/models/\(model.slug)/"
+        case .gs: path = "https://goonersimps.com/?s=\(RX.query(model.name))"
+        case .ft: path = "https://feettube.net/pg-search.php?q=\(RX.query(model.name))"
+        }
+        return URL(string: path)
+    }
+
     static func modelVideos(_ model: ModelRef, page: Int) async throws -> [VideoItem] {
         switch model.source {
         case .mpl:
-            let base = "https://tv.mypornerleak.com/actors/\(model.slug)/"
+            let base = "https://tv.mypornerleak.com/actor/\(model.slug)/"
             return try await wpCards(url: page <= 1 ? base : "\(base)page/\(page)/", src: .mpl)
         case .ic:
             let base = "https://internetchicks.com/actress/\(model.slug)/"
@@ -120,15 +162,29 @@ enum Sources {
         return out
     }
 
+    // Thumb from a card chunk: lazy attrs first, never data: placeholders.
+    static func thumbFromChunk(_ chunk: String) -> String? {
+        for attr in ["data-original", "data-src", "data-lazy-src", "data-webp"] {
+            if let t = RX.first("\\(attr)=\"(https?://[^\"]+\\.(?:jpg|jpeg|webp|png)[^\"]*)\"", in: chunk)?[1] {
+                return t
+            }
+        }
+        if let t = RX.first("(?:data-)?srcset=\"(https?://[^\"\\s]+)", in: chunk)?[1] { return t }
+        return RX.first("<img[^>]+src=\"(https?://[^\"]+\\.(?:jpg|jpeg|webp|png)[^\"]*)\"", in: chunk)?[1]
+    }
+
     // MARK: KVS tube cards (x-fetish / x-x-x / ultrathots)
     // Card: <div class="item thumb..."><a href=".../video(s)/{id}/{slug}/" title="...">
     //       <img data-src|src="...preview.jpg"> <div class="duration">mm:ss</div>
     //       optional model name / views / rating inside the card block.
     static func kvsCards(url: String, src: SourceID, videoPath: String) async throws -> [VideoItem] {
-        let html = try await Net.html(url)
+        let html: String
+        do { html = try await Net.html(url) }
+        catch AppError.message("HTTP 404") { return [] }
         var items: [VideoItem] = []
         var seen = Set<String>()
-        let blocks = html.components(separatedBy: "class=\"item thumb")
+        let normalized = html.replacingOccurrences(of: "class=\"item grid-item", with: "class=\"item thumb")
+        let blocks = normalized.components(separatedBy: "class=\"item thumb")
         for block in blocks.dropFirst() {
             let chunk = String(block.prefix(4000))
             guard let link = RX.first("href=\"(https?://[^\"]*\(videoPath)\\d+/[^\"]*)\"", in: chunk),
@@ -136,11 +192,8 @@ enum Sources {
             let pageURL = link[1]
             guard seen.insert(pageURL).inserted else { continue }
             let title = RX.first("title=\"([^\"]+)\"", in: chunk).map { RX.clean($0[1]) } ?? ""
-            var thumb = RX.first("data-src=\"(https?://[^\"]+\\.jpg[^\"]*)\"", in: chunk)?[1]
-            if thumb == nil {
-                thumb = RX.first("<img[^>]+src=\"(https?://[^\"]+\\.jpg[^\"]*)\"", in: chunk)?[1]
-            }
-            let duration = RX.first("class=\"duration\"[^>]*>\\s*([0-9:]+)", in: chunk)?[1]
+            let thumb = thumbFromChunk(chunk)
+            let duration = RX.first("class=\"(?:card-)?duration\"[^>]*>\\s*([0-9:]+)", in: chunk)?[1]
             var views: String?
             if let v = RX.first("class=\"rating\"[^>]*>(?:(?!</div>).)*?([0-9][0-9.,]*\\s*[KM]?)\\s*</div>", in: chunk) {
                 views = RX.clean(v[1])
@@ -154,7 +207,8 @@ enum Sources {
             items.append(VideoItem(source: src, pageURL: pageURL, title: title,
                                    thumb: thumb, duration: duration, views: views,
                                    rating: rating, modelName: modelName,
-                                   modelSlug: modelName.map { RX.slugify($0) }))
+                                   modelSlug: modelName.map { RX.slugify($0) },
+                                   publishedAt: dateFromCard(chunk)))
         }
         return items
     }
@@ -163,26 +217,28 @@ enum Sources {
     // <article class="... post-{id} ... actors-{slug} / actress-{slug}">
     //   <a href="{post}" title="..."><img data-src|src|data-main-thumb> <span class="duration">
     static func wpCards(url: String, src: SourceID) async throws -> [VideoItem] {
-        let html = try await Net.html(url)
+        let html: String
+        do { html = try await Net.html(url) }
+        catch AppError.message("HTTP 404") { return [] }
         var items: [VideoItem] = []
         var seen = Set<String>()
         let blocks = html.components(separatedBy: "<article")
         for block in blocks.dropFirst() {
-            let chunk = String(block.prefix(6000))
+            var chunk = String(block.prefix(6000))
+            if let end = chunk.range(of: "</article>") { chunk = String(chunk[..<end.lowerBound]) }
             guard chunk.contains("post-") else { continue }
             guard let link = RX.first("<a[^>]+href=\"(https?://[^\"]+)\"", in: chunk),
                   link.count > 1 else { continue }
             let pageURL = link[1]
             if pageURL.contains("/category/") || pageURL.contains("/tag/")
-                || pageURL.contains("/actors/") || pageURL.contains("/actress/") { continue }
+                || pageURL.contains("/actors/") || pageURL.contains("/actor/")
+                || pageURL.contains("/actress/") { continue }
             guard seen.insert(pageURL).inserted else { continue }
             var title = RX.first("title=\"([^\"]+)\"", in: chunk).map { RX.clean($0[1]) } ?? ""
             if title.isEmpty {
                 title = RX.first("aria-label=\"([^\"]+)\"", in: chunk).map { RX.clean($0[1]) } ?? ""
             }
-            var thumb = RX.first("data-main-thumb=\"(https?://[^\"]+)\"", in: chunk)?[1]
-            if thumb == nil { thumb = RX.first("data-src=\"(https?://[^\"]+\\.jpg[^\"]*)\"", in: chunk)?[1] }
-            if thumb == nil { thumb = RX.first("<img[^>]+src=\"(https?://[^\"]+\\.jpg[^\"]*)\"", in: chunk)?[1] }
+            let thumb = RX.first("data-main-thumb=\"(https?://[^\"]+)\"", in: chunk)?[1] ?? thumbFromChunk(chunk)
             let duration = RX.first("class=\"duration\"[^>]*>(?:<[^>]+>)*\\s*([0-9:]+)", in: chunk)?[1]
             var modelSlug: String?
             if let m = RX.first("(?:actors|actress)-([a-z0-9-]+)", in: chunk) { modelSlug = m[1] }
@@ -191,7 +247,8 @@ enum Sources {
                                    thumb: thumb, duration: duration,
                                    modelName: modelSlug.map { RX.deslug($0) },
                                    modelSlug: modelSlug,
-                                   tags: Array(tags.prefix(8))))
+                                   tags: Array(tags.prefix(8)),
+                                   publishedAt: dateFromCard(chunk)))
         }
         return items
     }
@@ -220,7 +277,10 @@ enum Sources {
                 views: (h["views_total"] as? NSNumber).map { "\($0.intValue)" },
                 rating: (h["likes"] as? NSNumber).map { "♥ \($0.intValue)" },
                 modelName: stars?.first ?? (h["studio_name"] as? String),
-                modelSlug: starSlugs?.first ?? (h["studio_slug"] as? String))
+                modelSlug: starSlugs?.first ?? (h["studio_slug"] as? String),
+                publishedAt: parsePublishedDate(h["published_at"] as? String
+                                                ?? h["date"] as? String
+                                                ?? h["created_at"] as? String))
         }
     }
 
@@ -230,7 +290,7 @@ enum Sources {
         var url = "https://goonersimps.com/?rest_route=/wp/v2/posts&per_page=24&page=\(max(page, 1))&_embed=1"
         if let q, !q.isEmpty { url += "&search=\(RX.query(q))" }
         var lastError: Error = AppError.message("Unavailable")
-        for attempt in 0..<4 {
+        for attempt in 0..<7 {
             if attempt > 0 { try? await Task.sleep(nanoseconds: 2_500_000_000) }
             do {
                 guard let u = URL(string: url) else { throw AppError.message("Bad URL") }
@@ -245,10 +305,17 @@ enum Sources {
                     if let emb = p["_embedded"] as? [String: Any],
                        let media = emb["wp:featuredmedia"] as? [[String: Any]],
                        let first = media.first {
-                        thumb = first["source_url"] as? String
+                        if let sizes = (first["media_details"] as? [String: Any])?["sizes"] as? [String: Any],
+                           let small = (sizes["rawx-thumb-sm"] as? [String: Any])?["source_url"] as? String {
+                            thumb = small
+                        } else {
+                            thumb = first["source_url"] as? String
+                        }
                     }
                     return VideoItem(source: .gs, pageURL: link,
-                                     title: RX.clean(title), thumb: thumb)
+                                     title: RX.clean(title), thumb: thumb,
+                                     publishedAt: parsePublishedDate(p["date_gmt"] as? String
+                                                                    ?? p["date"] as? String))
                 }
             } catch { lastError = error }
         }

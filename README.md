@@ -1,28 +1,35 @@
 # SEVEN
 
-Native SwiftUI app (iOS 17+, tested target iPhone XS / iOS 18.7) for the seven
-audited sources, in the identity of the user's HTML prototype: orange
-#FF7A00/#C25400, #F2F2F7 background, floating glass dock, 20pt cards,
-44pt capsule chips, grouped settings with orange toggles, Face ID lock,
-dark mode.
+Native SwiftUI app (iOS 17+) using the orange SEVEN identity, responsive video cards,
+constrained iPad layouts, a floating glass dock, grouped settings, and light/dark
+appearance support.
 
-Pages: Home (mixed newest + pagination), Search (all sources, ranked),
-Watch (own AVPlayer: play/pause, accumulating double-tap skip, seek bar,
-quality menu, landscape fullscreen, download MP4, save/later, model,
-tags, related), Model, Categories, Library (saved/later/history/downloads),
-Settings (per-source toggles, quality, downloads, privacy, appearance).
+## Pages
 
-Extraction (only audit-proven methods, no embeds shown):
-- KVS get_file MP4 (3 sources)
-- kau API + Dean-Edwards unpack -> HLS (1 source)
-- voe decode -> HLS/MP4 (1 source)
-- xtremestream proto_api + AES-128-CBC segment engine via
-  AVAssetResourceLoader (1 source)
-- Hidden WKWebView captures the direct m3u8, played in own player (1 source)
+- **Home:** mixed source feed, date-aware newest ordering when sources expose a
+  published date, most-viewed ordering, and pagination.
+- **Search:** relevance, newest (using available published dates), and duration
+  ordering across fetched pages.
+- **Watch:** AVPlayer controls, 16:9 adaptive player, double-tap skip zones,
+  playback quality selection, fullscreen playback, autoplay-next related item,
+  save/later, and MP4 downloads when the source provides a downloadable MP4.
+- **Model:** persistent Follow state, a Following list in Library, and the native Share sheet.
+- **Categories:** adaptive category grid.
+- **Library:** Saved, Later, History, and playable/deletable local Downloads.
+- **Settings:** source toggles, Wi-Fi/mobile playback quality, autoplay, skip
+  interval, Wi-Fi-only downloads, download quality, device authentication,
+  app-switcher privacy, private history mode, and appearance.
 
-Source names never appear in the UI (Source 1-7 in Settings).
+## Download limitations
 
-Build: open SEVEN.xcodeproj, scheme SEVEN, bundle com.seven.app.
-Not compiled in the authoring environment (no Swift SDK): CI/device
-verification still required, especially the hidden-WebView capture and
-the AES segment engine on device.
+HLS-only streams cannot be saved as MP4 by the current downloader. If an HLS
+source also provides an MP4 fallback, that fallback is available for download.
+The selected download quality is used when the source exposes multiple MP4
+variants. Wi-Fi-only downloads are enforced using the current network interface.
+
+## Build
+
+Open `SEVEN.xcodeproj`, select scheme `SEVEN`, and build for an iOS 17+ device or
+simulator. The source files were syntax-parsed during this update, but a full
+Xcode build and on-device UI/network testing still need to be performed in an
+Apple development environment.
