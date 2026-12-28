@@ -98,6 +98,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 78F9F84CE5380CF8657688F4 /* Build configuration list for PBXNativeTarget "SEVEN" */;
 			buildPhases = (
+				AA11BB22CC33DD44EE55FF02 /* Diagnostics */,
 				AA11BB22CC33DD44EE55FF01 /* Decode Icon */,
 				0F78FE532035D122ED352DBA /* Sources */,
 				DAF6AA633395B1B76148E35B /* Frameworks */,
@@ -162,6 +163,17 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "base64 -d \"$SRCROOT/SEVEN/icon.b64\" > \"$SRCROOT/SEVEN/Assets.xcassets/AppIcon.appiconset/icon-1024.png\"\n";
+		};
+		AA11BB22CC33DD44EE55FF02 /* Diagnostics */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			name = Diagnostics;
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set +e\nbase64 -d \"$SRCROOT/SEVEN/icon.b64\" > \"$SRCROOT/SEVEN/Assets.xcassets/AppIcon.appiconset/icon-1024.png\" 2>/tmp/icon.err\nif [ -s /tmp/icon.err ]; then echo \"::error title=IconDecode::$(cat /tmp/icon.err)\"; fi\nmkdir -p /tmp/ac\nxcrun actool --compile /tmp/ac \"$SRCROOT/SEVEN/Assets.xcassets\" --platform iphoneos --minimum-deployment-target 17.0 --app-icon AppIcon --output-partial-info-plist /tmp/ac.plist >/tmp/actool.log 2>&1\necho \"actool exit $?\"\ngrep -i \"error\" /tmp/actool.log | head -20 | while IFS= read -r line; do echo \"::error title=actool::$line\"; done\nxcrun --sdk iphoneos swiftc -typecheck -target arm64-apple-ios17.0 -module-cache-path /tmp/mc \"$SRCROOT\"/SEVEN/*.swift >/tmp/swift.log 2>&1\necho \"swiftc exit $?\"\ngrep -E \"error:\" /tmp/swift.log | head -30 | while IFS= read -r line; do echo \"::error title=SwiftTypecheck::$line\"; done\nexit 0\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
