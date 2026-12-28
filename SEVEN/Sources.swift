@@ -59,6 +59,25 @@ enum Sources {
     }
 
     static func search(_ src: SourceID, query q: String, page: Int) async throws -> [VideoItem] {
+        if q.trimmingCharacters(in: .whitespaces).isEmpty { return try await home(src, page: page) }
+        let items = try await searchRaw(src, query: q, page: page)
+        // Some sources return random fallback results when nothing matches;
+        // if no result mentions any query token, report no results honestly.
+        if src == .mpl || src == .ut {
+            let tokens = q.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+                .map(String.init).filter { $0.count >= 3 }
+            if !tokens.isEmpty {
+                let anyMatch = items.contains { item in
+                    let hay = (item.title + " " + (item.modelName ?? "") + " " + item.pageURL).lowercased()
+                    return tokens.contains { hay.contains($0) }
+                }
+                if !anyMatch { return [] }
+            }
+        }
+        return items
+    }
+
+    private static func searchRaw(_ src: SourceID, query q: String, page: Int) async throws -> [VideoItem] {
         switch src {
         case .mpl:
             let base = "https://tv.mypornerleak.com/"
@@ -278,7 +297,8 @@ enum Sources {
                 rating: (h["likes"] as? NSNumber).map { "♥ \($0.intValue)" },
                 modelName: stars?.first ?? (h["studio_name"] as? String),
                 modelSlug: starSlugs?.first ?? (h["studio_slug"] as? String),
-                publishedAt: parsePublishedDate(h["published_at"] as? String
+                publishedAt: (h["publish_ts"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
+                                                ?? parsePublishedDate(h["published_at"] as? String
                                                 ?? h["date"] as? String
                                                 ?? h["created_at"] as? String))
         }
@@ -317,6 +337,8 @@ enum Sources {
                                      publishedAt: parsePublishedDate(p["date_gmt"] as? String
                                                                     ?? p["date"] as? String))
                 }
+            } catch let e as AppError where e.errorDescription == "HTTP 400" {
+                return []
             } catch { lastError = error }
         }
         throw lastError
