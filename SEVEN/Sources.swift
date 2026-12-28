@@ -165,7 +165,7 @@ enum Sources {
     // Thumb from a card chunk: lazy attrs first, never data: placeholders.
     static func thumbFromChunk(_ chunk: String) -> String? {
         for attr in ["data-original", "data-src", "data-lazy-src", "data-webp"] {
-            if let t = RX.first("\\(attr)=\"(https?://[^\"]+\\.(?:jpg|jpeg|webp|png)[^\"]*)\"", in: chunk)?[1] {
+            if let t = RX.first("\(attr)=\"(https?://[^\"]+\\.(?:jpg|jpeg|webp|png)[^\"]*)\"", in: chunk)?[1] {
                 return t
             }
         }
