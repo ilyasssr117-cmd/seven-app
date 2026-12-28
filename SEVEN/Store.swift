@@ -23,18 +23,22 @@ final class Store: ObservableObject {
     }
 
     private static func load(_ key: String) -> [VideoItem] {
-        guard let data = UserDefaults.standard.data(forKey: key),
-              let items = try? JSONDecoder().decode([VideoItem].self, from: data)
-        else { return [] }
-        return items
+        guard let data = UserDefaults.standard.data(forKey: key) else { return [] }
+        if let items = try? JSONDecoder().decode([VideoItem].self, from: data) { return items }
+        // Per-element fallback: one bad entry must not wipe the whole list.
+        guard let raw = try? JSONSerialization.jsonObject(with: data) as? [Any] else { return [] }
+        return raw.compactMap { entry in
+            guard let d = try? JSONSerialization.data(withJSONObject: entry) else { return nil }
+            return try? JSONDecoder().decode(VideoItem.self, from: d)
+        }
     }
     private func persist() {
         let enc = JSONEncoder()
-        UserDefaults.standard.set(try? enc.encode(saved), forKey: "lib.saved")
-        UserDefaults.standard.set(try? enc.encode(later), forKey: "lib.later")
-        UserDefaults.standard.set(try? enc.encode(history), forKey: "lib.history")
+        if let d = try? enc.encode(saved) { UserDefaults.standard.set(d, forKey: "lib.saved") }
+        if let d = try? enc.encode(later) { UserDefaults.standard.set(d, forKey: "lib.later") }
+        if let d = try? enc.encode(history) { UserDefaults.standard.set(d, forKey: "lib.history") }
         UserDefaults.standard.set(downloads, forKey: "lib.downloads")
-        UserDefaults.standard.set(try? enc.encode(followedModels), forKey: "lib.followedModels")
+        if let d = try? enc.encode(followedModels) { UserDefaults.standard.set(d, forKey: "lib.followedModels") }
     }
 
     func isSaved(_ item: VideoItem) -> Bool { saved.contains { $0.id == item.id } }

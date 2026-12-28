@@ -80,9 +80,13 @@ enum RX {
         s.split(separator: "-").map { $0.capitalized }.joined(separator: " ")
     }
     static func query(_ s: String) -> String {
-        s.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? s
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&=+")
+        return s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
     }
     static func pathQuery(_ s: String) -> String {
-        s.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? s
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/")
+        return s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
     }
 }

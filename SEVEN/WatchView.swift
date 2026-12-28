@@ -124,7 +124,8 @@ struct WatchView: View {
                 VideoGrid(items: related, path: $path)
             }
         }
-        .task {
+        .task(id: item.id) {
+            guard model.loadedID != item.id else { return }
             store.addHistory(item)
             await model.load(item: item)
             let relatedQuery = item.modelName ?? item.title

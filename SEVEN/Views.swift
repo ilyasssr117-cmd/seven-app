@@ -137,6 +137,7 @@ struct ThumbView: View {
         .task(id: url) { await load() }
     }
     private func load() async {
+        image = nil
         guard let url, !url.isEmpty else { return }
         let key = url as NSString
         if let cached = ThumbCache.shared.object(forKey: key) { image = cached; return }
@@ -148,7 +149,7 @@ struct ThumbView: View {
                let img = UIImage(data: data) {
                 let thumb = await img.byPreparingThumbnail(ofSize: CGSize(width: 640, height: 640)) ?? img
                 ThumbCache.shared.setObject(thumb, forKey: key)
-                image = thumb
+                if !Task.isCancelled { image = thumb }
                 return
             }
         }
@@ -301,29 +302,44 @@ final class FeedModel: ObservableObject {
     @Published var error: String?
     private var page = 0
     private var seen = Set<String>()
+    private var exhausted = false
+    private var emptyStreak = 0
+    private var generation = 0
     var sortMode: FeedSort = .sourceOrder
     var loader: ((Int) async throws -> [VideoItem])?
 
     func refresh() async {
+        generation += 1
         page = 0
         seen = []
         items = []
         error = nil
+        exhausted = false
+        emptyStreak = 0
+        loading = false
         await next()
     }
 
     func next() async {
-        guard !loading, let loader else { return }
+        guard !loading, !exhausted, let loader else { return }
         loading = true
-        defer { loading = false }
+        let gen = generation
+        defer { if gen == generation { loading = false } }
         do {
             let batch = try await loader(page + 1)
+            guard gen == generation else { return }
             page += 1
             let fresh = batch.filter { seen.insert($0.id).inserted }
             items.append(contentsOf: fresh)
             items = FeedOrdering.sorted(items, by: sortMode)
+            if fresh.isEmpty {
+                emptyStreak += 1
+                if emptyStreak >= 2 || batch.isEmpty { exhausted = true }
+            } else { emptyStreak = 0 }
             if items.isEmpty { error = "No results" } else { error = nil }
         } catch {
+            guard gen == generation else { return }
+            exhausted = true
             if items.isEmpty {
                 self.error = (error as? LocalizedError)?.errorDescription ?? "Failed"
             }

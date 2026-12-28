@@ -89,6 +89,7 @@ enum Extractors {
         guard let u = URL(string: urlString) else { return nil }
         var req = Net.request(u, referer: referer)
         req.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+        req.timeoutInterval = 12
         guard let (_, resp) = try? await Net.session.data(for: req),
               let http = resp as? HTTPURLResponse,
               (200...299).contains(http.statusCode),
@@ -197,7 +198,7 @@ enum Extractors {
     static func unpack(_ html: String) -> String? {
         guard let m = RX.first("\\}\\('((?:[^'\\\\]|\\\\.)*)',(\\d+),(\\d+),'((?:[^'\\\\]|\\\\.)*)'\\.split\\('\\|'\\)",
                                in: html), m.count > 4,
-              let radix = Int(m[2]), let count = Int(m[3]) else { return nil }
+              let radix = Int(m[2]), let count = Int(m[3]), (2...62).contains(radix), count <= 10000 else { return nil }
         var payload = m[1]
             .replacingOccurrences(of: "\\'", with: "'")
             .replacingOccurrences(of: "\\\\", with: "\\")

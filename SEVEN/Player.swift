@@ -17,6 +17,7 @@ final class PlayerModel: ObservableObject {
     private var seekTarget: Double?
     private(set) var stream: StreamInfo?
     private var item: VideoItem?
+    private(set) var loadedID: String?
     private var statusObserver: NSKeyValueObservation?
     private var triedURLs = Set<URL>()
     private var reextracted = false
@@ -24,6 +25,7 @@ final class PlayerModel: ObservableObject {
 
     func load(item: VideoItem) async {
         self.item = item
+        loadedID = item.id
         triedURLs = []
         reextracted = false
         loading = true
